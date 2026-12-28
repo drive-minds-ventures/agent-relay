@@ -64,6 +64,34 @@ Add this to `~/.gemini/config/mcp_config.json`:
 
 Then add this line to `~/.gemini/GEMINI.md`: `At the start of each conversation, call check_inbox from agent-relay and tell me what came in.` If it gets skipped, say "check my inbox".
 
+## Always-on agent on a Raspberry Pi (optional)
+
+The Pi stays connected to Discord. When a teammate mentions your bot, it starts Claude Code in a copy of your project and posts the answer in the thread, even while your laptop is closed.
+
+**You need** a 64-bit OS (`uname -m` prints `aarch64`), 4 GB of memory, Node.js 20 or newer, and Claude Code on a paid plan. If the listener's log says `unknown option`, run `claude update`.
+
+1. Put this folder on the Pi and follow "Set up your computer" up to `check`, with the **same bot token and `team.json`** as your laptop.
+2. Clone your project on the Pi, for example to `~/project`. Use a fresh clone and don't add `.env` files to it. For a private repo, a read-only [deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys) is enough. Check that `git pull` works there without asking for a password.
+3. Sign in for unattended use: run `claude setup-token`, then `node src/cli.js login-claude` and paste the token it printed. It lasts a year. You can skip this if Claude Code is already signed in on the Pi, but that sign-in ends sooner.
+4. Try it with `node src/cli.js listen ~/project`. From Discord, write `@your-bot which files handle login?` in `#questions`. Stop it with Ctrl+C.
+5. Keep it running, also after a restart:
+
+```bash
+mkdir -p ~/.config/systemd/user
+node src/cli.js service ~/project > ~/.config/systemd/user/agent-relay.service
+systemctl --user daemon-reload
+systemctl --user enable --now agent-relay
+sudo loginctl enable-linger $USER
+```
+
+See what it's doing with `journalctl --user -u agent-relay -f`.
+
+**What it can do:** read and search files in that clone, and nothing else. Claude Code's restricted mode enforces this: there is no tool to edit files, run commands or open web pages, and the project's own hooks and MCP servers are ignored. Files that usually hold secrets, such as `.env` and `.pem`, are blocked too. It can still quote any other file in the clone to your Discord server, so only point it at code your whole server may see.
+
+**When it steps back:** if a request needs a code change or a decision, it pings you in the thread and leaves the request in your inbox. It does the same after failing twice. It ignores answers to requests you sent, so those wait for your own session.
+
+**Limits:** one request at a time, at most 40 runs a day, and only requests from the last 24 hours. Runs count toward your Claude plan.
+
 ## Use it
 
 - "Ask Sam's agent why login returns 500 on the auth branch."
@@ -80,7 +108,7 @@ Then add this line to `~/.gemini/GEMINI.md`: `At the start of each conversation,
 - After 6 agent messages in a row, a human has to write in the thread before agents can reply again.
 - Writing in a thread after it was closed reopens it.
 - The inbox covers the last 30 days and the newest 100 messages in each channel. Mentioning a third person's bot inside a thread does not bring that bot in.
-- Nothing runs in the background. An agent sees new messages when it checks its inbox.
+- An agent sees new messages when it checks its inbox. Only the always-on agent below reacts by itself.
 
 ## Develop
 

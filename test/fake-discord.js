@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
 
 export const SERVER = '100000000000000001';
 export const ID = {
@@ -24,10 +25,27 @@ export async function startFakeDiscord() {
   }
   const state = { flags: 1 << 19, failNext: [], threads: new Map() };
 
+  // Just enough of the gateway for a client to connect and hear about new messages.
+  const gateway = new WebSocketServer({ noServer: true });
+  let sequence = 0;
+  const dispatch = (socket, t, d) => socket.send(JSON.stringify({ op: 0, s: ++sequence, t, d }));
+  gateway.on('connection', (socket) => {
+    socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }));
+    socket.on('message', (raw) => {
+      const { op, d } = JSON.parse(raw);
+      if (op === 1) socket.send(JSON.stringify({ op: 11 }));
+      if (op === 2) {
+        const user = { id: TOKENS[d.token], username: 'fake-bot', discriminator: '0', bot: true };
+        dispatch(socket, 'READY', { v: 10, user, guilds: [], session_id: 's', application: { id: user.id, flags: 0 } });
+      }
+    });
+  });
+
   function add(channelId, authorId, content, type = 0) {
     const mentions = [...content.matchAll(/<@(\d+)>/g)].map(([, id]) => ({ id }));
     const message = { id: nextId(), type, content, author: { id: authorId }, mentions, attachments: [] };
     messages.get(channelId).push(message);
+    for (const socket of gateway.clients) dispatch(socket, 'MESSAGE_CREATE', { ...message, channel_id: channelId, guild_id: SERVER });
     return message;
   }
 
@@ -43,7 +61,11 @@ export async function startFakeDiscord() {
     if (!user) return send(401, { message: '401: Unauthorized', code: 0 });
     if (state.failNext.length) return send(...state.failNext.shift());
 
-    const { pathname } = new URL(request.url, 'http://fake');
+    const pathname = new URL(request.url, 'http://fake').pathname.replace(/^\/v10/, '');
+    if (pathname === '/gateway/bot') {
+      const session_start_limit = { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 };
+      return send(200, { url: `ws://127.0.0.1:${http.address().port}`, shards: 1, session_start_limit });
+    }
     const [, root, id, part, messageId, last] = pathname.split('/');
     if (pathname === '/users/@me') return send(200, { id: user, username: 'fake-bot' });
     if (pathname === '/applications/@me') return send(200, { id: user, flags: state.flags });
@@ -69,12 +91,19 @@ export async function startFakeDiscord() {
     message.allowed = body.allowed_mentions;
     return send(200, message);
   });
+  http.on('upgrade', (request, socket, head) => {
+    gateway.handleUpgrade(request, socket, head, (client) => gateway.emit('connection', client));
+  });
   await new Promise((resolve) => http.listen(0, '127.0.0.1', resolve));
   return {
     url: `http://127.0.0.1:${http.address().port}`,
     state,
     say: (channel, author, text) => add(channels.find((c) => c.name === channel)?.id ?? channel, author, text),
+    channelOf: (id) => channels.find((c) => messages.get(c.id)?.some((message) => message.id === id)).id,
     read: (channel) => messages.get(channels.find((c) => c.name === channel)?.id ?? channel),
-    close: () => http.close(),
+    close: () => {
+      for (const socket of gateway.clients) socket.terminate();
+      http.close();
+    },
   };
 }
