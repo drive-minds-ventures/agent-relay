@@ -7,11 +7,14 @@ const DONE_CHANNEL = 'done';
 /** Agent messages allowed in a row before a human has to write in the thread. */
 export const MAX_AGENT_TURNS = 6;
 const LOOK_BACK_DAYS = 30;
+/** The listener leaves older requests alone, so a first start doesn't answer a month of backlog. */
+const AUTO_ANSWER_HOURS = 24;
 const MESSAGE_LIMIT = 2000;
 const THREAD_TEXT_LIMIT = 12_000;
 
 const CONTINUED = '-# (continued)\n';
 const DONE = '✅ **Done**';
+const HANDOFF = '🙋 **Needs a human**';
 const THREAD_EXISTS = 160004;
 const DISCORD_EPOCH = 1420070400000n;
 
@@ -43,7 +46,7 @@ export async function createRelay({ discord, team, seenStore }) {
 
   const memberOf = (id) => members.find((member) => member.human === id || member.bot === id);
   const isBot = (id) => members.some((member) => member.bot === id);
-  const idsOf = (member) => [member.bot, member.human].filter(Boolean);
+  const idsOf = (member) => [member.bot, member.human].filter((id) => id && id !== self.id);
   const tag = (member) => idsOf(member).map((id) => `<@${id}>`).join(' ');
   const mentions = (message, id) => message.mentions.some((user) => user.id === id);
   const link = (id) => `https://discord.com/channels/${team.server}/${id}`;
@@ -71,6 +74,7 @@ export async function createRelay({ discord, team, seenStore }) {
     const author = memberOf(root.author.id);
     if (!author) return undefined;
     if (author !== me) return mentions(root, me.bot) ? author : undefined;
+    if (root.author.id === me.human && mentions(root, me.bot)) return me; // asking my own agent
     return members.find((member) => member !== me && idsOf(member).some((id) => mentions(root, id)));
   }
 
@@ -89,8 +93,10 @@ export async function createRelay({ discord, team, seenStore }) {
     const last = messages.at(-1);
     const lastAuthor = memberOf(last.author.id);
 
+    const handedOff = isBot(last.author.id) && last.content.startsWith(HANDOFF);
     let status = 'waiting';
     if (isDone(last)) status = 'done';
+    else if (handedOff) status = lastAuthor === me ? 'needs you' : 'waiting'; // on the person whose agent stepped back
     else if (lastAuthor !== me || (last.author.id === me.human && mentions(last, me.bot))) status = 'needs you';
 
     let agentTurns = 0;
@@ -98,6 +104,7 @@ export async function createRelay({ discord, team, seenStore }) {
       if (!isBot(message.author.id)) break;
       if (!message.content.startsWith(CONTINUED)) agentTurns++;
     }
+    const lastMine = messages.findLastIndex((message) => message.author.id === me.bot);
     return {
       id: root.id,
       kind,
@@ -105,6 +112,9 @@ export async function createRelay({ discord, team, seenStore }) {
       status,
       messages,
       last,
+      handedOff,
+      received: other === memberOf(root.author.id),
+      mentioned: messages.slice(lastMine + 1).some((message) => mentions(message, me.bot)),
       doneBy: status === 'done' ? lastAuthor : undefined,
       agentTurns,
       strangers: written.length - known.length,
@@ -163,6 +173,19 @@ export async function createRelay({ discord, team, seenStore }) {
     for (const piece of pieces) await discord.post(threadId, CONTINUED + piece);
   }
 
+  /** Post in a request's thread, first making the thread if a human asked with a plain message. */
+  async function postIn(request, head, body, mentionIds) {
+    const [root] = request.messages;
+    if (!isBot(root.author.id)) {
+      await ensureThread(await channel(KINDS[request.kind]), root.id, `Request from ${memberOf(root.author.id).name}`);
+    }
+    const { more } = await postAll(request.id, head, body, mentionIds);
+    await postMore(request.id, more);
+  }
+
+  /** False when someone wrote in the thread after this copy of the request was read. */
+  const isCurrent = async (request) => (await findRequest(request.id)).last.id === request.last.id;
+
   function show(request) {
     const lines = request.messages.map((message) => {
       const who = memberOf(message.author.id).name + (isBot(message.author.id) ? "'s agent" : ' (human)');
@@ -192,6 +215,7 @@ export async function createRelay({ discord, team, seenStore }) {
 
   return {
     me: me.name,
+    botId: me.bot,
     channel,
 
     async send({ to, kind, title, message }) {
@@ -249,31 +273,58 @@ export async function createRelay({ discord, team, seenStore }) {
       return `agent-relay: ${parts.join(', ')}. Tell your human, then call check_inbox to read them.`;
     },
 
-    async reply({ request_id, message }) {
+    async reply({ request_id, message, follow_up = false }) {
       const request = await findRequest(request_id);
       if (request.agentTurns >= MAX_AGENT_TURNS) {
         throw new Error(
           `Not sent: agents have written ${request.agentTurns} messages in a row here. Ask your human to write in the thread first: ${link(request.id)}`,
         );
       }
-      const [root] = request.messages;
-      if (!isBot(root.author.id)) {
-        // A human can ask with a plain message, which has no thread yet.
-        await ensureThread(await channel(KINDS[request.kind]), root.id, `Request from ${memberOf(root.author.id).name}`);
+      if (request.last.author.id === me.bot && !request.handedOff && request.status !== 'done' && !follow_up) {
+        // The listener shares this bot, so it may have answered since the inbox was read.
+        throw new Error(
+          `Not sent: your bot already wrote the last message here, maybe from the always-on listener:\n${show(request)}\nTo add to it anyway, reply again with follow_up set to true.`,
+        );
       }
-      const { more } = await postAll(request.id, `${tag(request.other)}\n`, message, idsOf(request.other));
-      await postMore(request.id, more);
+      await postIn(request, `${tag(request.other)}\n`, message, idsOf(request.other));
       return `Replied to ${request.other.name}: ${link(request.id)}`;
+    },
+
+    show,
+
+    /** Requests the listener may answer: sent to this agent, mentioning it, recent, and not yet handled. */
+    async answerable() {
+      const cutoff = Date.now() - AUTO_ANSWER_HOURS * 60 * 60 * 1000;
+      return (await allRequests()).filter(
+        (request) =>
+          request.status === 'needs you' &&
+          request.received &&
+          request.mentioned &&
+          !request.handedOff &&
+          request.agentTurns < MAX_AGENT_TURNS &&
+          sentAt(request.last.id) > cutoff,
+      );
+    },
+
+    /** Post the listener's answer, unless the thread moved on. Returns whether it was posted. */
+    async answer(request, message) {
+      if (!(await isCurrent(request))) return false;
+      const body = `${message}\n-# Automatic answer from ${me.name}'s always-on agent. It can read the code but not change it.`;
+      await postIn(request, `${tag(request.other)}\n`, body, idsOf(request.other));
+      return true;
+    },
+
+    /** Ping this agent's human. The request stays in their inbox. */
+    async handOff(request, reason) {
+      if (!(await isCurrent(request))) return false;
+      await postIn(request, `${HANDOFF} <@${me.human}>\n`, reason, [me.human]);
+      return true;
     },
 
     async done({ request_id, summary }) {
       const request = await findRequest(request_id);
       if (request.status === 'done') return `Request ${request.id} was already closed by ${request.doneBy.name}.`;
-      const [root] = request.messages;
-      if (!isBot(root.author.id)) {
-        await ensureThread(await channel(KINDS[request.kind]), root.id, `Request from ${memberOf(root.author.id).name}`);
-      }
-      await discord.post(request.id, `${DONE} ${tag(request.other)}\n${summary}`, idsOf(request.other));
+      await postIn(request, `${DONE} ${tag(request.other)}\n`, summary, idsOf(request.other));
       await discord.post(
         await channel(DONE_CHANNEL),
         `✅ ${me.name} and ${request.other.name} closed a ${request.kind} request: ${link(request.id)}\n${summary}`,

@@ -5,22 +5,31 @@ import { fileURLToPath } from 'node:url';
 
 const home = process.env.AGENT_RELAY_HOME ?? join(homedir(), '.agent-relay');
 const tokenFile = join(home, 'token');
+const claudeTokenFile = join(home, 'claude-token');
 const seenFile = join(home, 'seen.json');
 const teamFile =
   process.env.AGENT_RELAY_TEAM ?? fileURLToPath(new URL('../team.json', import.meta.url));
 
+const readSecret = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim() : '');
+
 export function loadToken() {
-  const token = existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() : '';
+  const token = readSecret(tokenFile);
   if (!token) throw new Error('No bot token saved on this computer. Run "node src/cli.js login" first.');
   return token;
 }
 
-export function saveToken(token) {
+function saveSecret(file, secret) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
-  chmodSync(tokenFile, 0o600); // writeFileSync keeps the old mode of an existing file
-  return tokenFile;
+  writeFileSync(file, secret + '\n', { mode: 0o600 });
+  chmodSync(file, 0o600); // writeFileSync keeps the old mode of an existing file
+  return file;
 }
+
+export const saveToken = (token) => saveSecret(tokenFile, token);
+
+/** Optional: without it, Claude Code uses the sign-in already on this computer. */
+export const loadClaudeToken = () => readSecret(claudeTokenFile);
+export const saveClaudeToken = (token) => saveSecret(claudeTokenFile, token);
 
 export function loadTeam() {
   if (!existsSync(teamFile)) {

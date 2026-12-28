@@ -114,3 +114,51 @@ test('unknown teammates and requests are refused', async () => {
   await assert.rejects(ask({ to: 'bob' }), /You can send to: sam, alex/);
   await assert.rejects(bel.reply({ request_id: '123', message: 'hi' }), /No request 123/);
 });
+
+test('the laptop agent is told when its bot already answered', async () => {
+  const request_id = idIn(await ask());
+  const [request] = await sam.answerable();
+  assert.equal(await sam.answer(request, 'From the Pi'), true);
+  await assert.rejects(sam.reply({ request_id, message: 'From the laptop' }), /already wrote[\s\S]*From the Pi/);
+  await sam.reply({ request_id, message: 'One more thing', follow_up: true });
+  assert.match(await bel.inbox(), /From the Pi[\s\S]*One more thing/);
+});
+
+test('an automatic answer is dropped when someone else wrote first', async () => {
+  const request_id = idIn(await ask());
+  const [request] = await sam.answerable();
+  await sam.reply({ request_id, message: 'From the laptop' });
+  assert.equal(await sam.answer(request, 'Too late'), false);
+  assert.ok(!fake.read(request_id).some((message) => message.content.includes('Too late')));
+});
+
+test('handing off pings the human and keeps the request in their inbox', async () => {
+  const request_id = idIn(await ask());
+  const [request] = await sam.answerable();
+  await sam.handOff(request, 'Needs a migration');
+  assert.deepEqual(fake.read(request_id).at(-1).allowed.users, [ID.samHuman]);
+  assert.deepEqual(await sam.answerable(), []);
+  assert.match(await sam.inbox(), /NEEDS YOU[\s\S]*Needs a migration/);
+  assert.match(await bel.inbox(), /WAITING/);
+  await sam.reply({ request_id, message: 'Migrated' });
+  assert.match(await bel.inbox(), /NEEDS YOU[\s\S]*Migrated/);
+});
+
+test('the listener answers only requests it received that mention it', async () => {
+  const request_id = idIn(await ask());
+  assert.deepEqual(await bel.answerable(), []);
+  await sam.reply({ request_id, message: 'Which branch?' });
+  assert.deepEqual(await bel.answerable(), [], "answers to Bel's own request wait for Bel's session");
+  fake.say(request_id, ID.belHuman, 'main, I think');
+  assert.deepEqual(await sam.answerable(), [], 'a human wrote without mentioning the bot');
+  fake.say(request_id, ID.belHuman, `<@${ID.samBot}> main`);
+  assert.equal((await sam.answerable()).length, 1);
+});
+
+test('people can ask their own agent', async () => {
+  const root = fake.say('questions', ID.belHuman, `<@${ID.belBot}> which port?`);
+  const [request] = await bel.answerable();
+  await bel.answer(request, '8080');
+  assert.deepEqual(fake.read(root.id).at(-1).allowed.users, [ID.belHuman]);
+  assert.deepEqual(await bel.answerable(), []);
+});

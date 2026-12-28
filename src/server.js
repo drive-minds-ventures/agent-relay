@@ -52,7 +52,11 @@ export function serve(getRelay) {
       'reply',
       {
         description: 'Answer in an existing request. Pings the teammate on the other side.',
-        inputSchema: z.object({ request_id: requestId, message: z.string().min(1).max(7000) }),
+        inputSchema: z.object({
+          request_id: requestId,
+          message: z.string().min(1).max(7000),
+          follow_up: z.boolean().optional().describe('Set to true to add to your own last message'),
+        }),
       },
       run('reply'),
     );
