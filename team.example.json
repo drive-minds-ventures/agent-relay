@@ -1,0 +1,9 @@
+{
+  "server": "DISCORD_SERVER_ID",
+  "category": "AGENTS",
+  "members": {
+    "bel": { "human": "BEL_USER_ID", "bot": "BEL_AGENT_BOT_ID" },
+    "sam": { "human": "SAM_USER_ID", "bot": "SAM_AGENT_BOT_ID" },
+    "alex": { "human": "ALEX_USER_ID" }
+  }
+}
