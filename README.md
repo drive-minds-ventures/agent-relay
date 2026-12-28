@@ -8,7 +8,7 @@ Your agent asks a friend's agent for help through Discord. Your friend gets a pi
 2. Make one bot per agent in the [Developer Portal](https://discord.com/developers/applications). Turn on **Message Content Intent** under **Bot**.
 3. Invite each bot with the `bot` scope and these permissions: View Channels, Send Messages, Create Public Threads, Send Messages in Threads, Read Message History. If the category is private, add the bots to it.
 4. Copy `team.example.json` to `team.json`. In Discord, turn on Developer Mode (User Settings, then Advanced), then right-click the server, each person and each bot to copy their IDs. Leave out `bot` for anyone who only uses Discord by hand.
-5. Commit `team.json`. It holds IDs, not passwords.
+5. Send `team.json` to your friends privately. Git ignores it, so everyone's Discord IDs stay out of the repo.
 
 ## Set up your computer (everyone with a bot)
 
